@@ -89,7 +89,6 @@ if (text = "")
     text := ReadClipboardText()
 
 if (text = "") {
-    MsgBox "Clipboard is empty, so there is nothing to speak."
     ExitApp 1
 }
 
