@@ -82,12 +82,14 @@ while (i <= args.Length) {
     i++
 }
 
-; No text: try clipboard
+; No text argument: speak whatever is on the clipboard.
+; A single read at startup often comes back blank while the copy is still
+; landing (Grid 3) or the source app is still rendering the text.
 if (text = "")
-    text := Trim(A_Clipboard)
+    text := ReadClipboardText()
 
 if (text = "") {
-    MsgBox "Usage: elevenlabs.ahk `"Text to speak`" [--voice-id <id>] [--model-id <id>] [--output file.mp3]`nOr set text in clipboard and run with no args."
+    MsgBox "Clipboard is empty, so there is nothing to speak."
     ExitApp 1
 }
 
@@ -115,6 +117,20 @@ if (voiceID = "" || voiceID = "undefined" || voiceID = "null") {
 }
 
 ; ========== ElevenLabs v3 TTS ==========
+ReadClipboardText() {
+    loop 5 {
+        try clip := Trim(A_Clipboard, " `t`r`n")
+        catch
+            clip := ""
+        if (clip != "")
+            return clip
+        try ClipWait(0.2)
+        catch {
+        }
+    }
+    return ""
+}
+
 IsStopRequest() {
     if (A_Args.Length = 0)
         return false
