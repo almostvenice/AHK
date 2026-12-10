@@ -119,7 +119,7 @@ Place() {
     KeyWait "LButton"
     if !KeyWait("LButton", "D T30")
         return
-    KeyWait "LButton"
+    ; Dwell-click stays down until that mode is turned off, so do not wait for the release.
     Sleep 500
     SendText label
     WriteLabel("")
