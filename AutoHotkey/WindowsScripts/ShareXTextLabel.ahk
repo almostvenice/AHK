@@ -5,8 +5,8 @@ SetTitleMatchMode 3
 
 ; Builds a ShareX text label before the editor text box exists.
 ; Grid cells call: add a | space | back | clear | shift | stop | place
-; The words stay in a temp file. place waits for the next click, then types them
-; into the ShareX text box. An empty box is deleted when Grid takes focus, so the
+; The words stay in a temp file. place clicks once where the pointer rests, then types
+; them into the ShareX text box. An empty box is deleted when Grid takes focus, so the
 ; letters cannot be typed one cell at a time after the box is open.
 
 labelPath := A_Temp "\ShareXTextLabel.txt"
@@ -116,13 +116,33 @@ Place() {
     Sleep 200
     ; Text tool on the capture already in front, not a second editor behind it.
     Send "t"
-    KeyWait "LButton"
-    if !KeyWait("LButton", "D T30")
+    ; One click when the pointer rests. Grid's dwell-click stays on, so Place must not use it.
+    if !WaitUntilStill()
         return
-    ; Dwell-click stays down until that mode is turned off, so do not wait for the release.
+    Click
     Sleep 500
     SendText label
     WriteLabel("")
+}
+
+WaitUntilStill() {
+    CoordMode "Mouse", "Screen"
+    start := A_TickCount
+    MouseGetPos &x, &y
+    stillSince := A_TickCount
+    while (A_TickCount - start < 30000) {
+        Sleep 40
+        MouseGetPos &nx, &ny
+        if (Abs(nx - x) > 20 || Abs(ny - y) > 20) {
+            x := nx
+            y := ny
+            stillSince := A_TickCount
+            continue
+        }
+        if (A_TickCount - stillSince >= 700)
+            return true
+    }
+    return false
 }
 
 ActivateFrontCapture() {
