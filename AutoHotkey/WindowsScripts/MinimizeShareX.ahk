@@ -1,15 +1,14 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Off
 
-; Hides the ShareX main window. The image editor and the tray app stay open.
+; The ShareX X button hides the main window to the tray. This sends that same close.
+; The image editor stays open, and Exit ShareX is still the command that quits.
 for hwnd in WinGetList("ahk_exe ShareX.exe") {
     try title := WinGetTitle(hwnd)
     catch
         continue
-    if title = "" || !InStr(title, "ShareX")
+    if !InStr(title, "Portable")
         continue
-    if InStr(title, "Image Editor") || InStr(title, "Hotkey") || InStr(title, "settings")
-        continue
-    WinMinimize "ahk_id " hwnd
+    PostMessage 0x0010, 0, 0, , "ahk_id " hwnd
 }
 ExitApp
