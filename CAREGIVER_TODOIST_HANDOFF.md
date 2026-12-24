@@ -29,7 +29,9 @@ The current test maps every caregiver name to one Todoist account: `ainotayev@gm
 
 Workspace id: `890583` (Py Haus / John Py team).
 
-Todoist MCP in this conversation is connected as **John Py** (`61609111`, `assistantjohnpy@gmail.com`). That account created the projects.
+Todoist MCP in this conversation is connected as **John Py** (`61609111`, `assistantjohnpy@gmail.com`). That account created the live projects.
+
+Early messages linked **Weekly Chores & Shift Handoff** as `6j6w9M2hV6vfM4QC`. The live board is **Weekly Chores / Shift Handoff**, id `6j6wJrmQMPJP9Hqr`. Use the live ids in this document. The old link is not the current board.
 
 | Project | Id | View | Role |
 |---|---|---|---|
@@ -174,6 +176,8 @@ Every sheet name currently maps to `ainotayev@gmail.com` / `61731213`:
 - Sheena / SV
 - Shameera / SH
 
+The user confirmed **SV = Sheena** and **SH = Shameera**. **M = Michael** and **P = Pav** were inferred from the schedule and written into the task descriptions; the user did not separately confirm those two initials.
+
 `SS` appears on Benny’s medicine. The chore list does not give a full name for SS. That task is assigned to the test account because it has initials, but SS has not been identified.
 
 Unassigned on purpose, because the updated chore list has no initials:
@@ -188,7 +192,7 @@ Unassigned on purpose, because the updated chore list has no initials:
 
 ### 3.2 Dedicated weekly and monthly owners
 
-These stay with the chore-list initials. A same-day shift swap does not move them.
+These stay with the chore-list initials. A same-day shift swap does not move them. They were assigned once on December 15 from the updated PDF. There is no Monday or 1st timer that re-reads those initials. If the dedicated owner changes, someone has to update Todoist by hand.
 
 Weekly, every Monday:
 
@@ -270,7 +274,7 @@ Several early corrections were about how caregivers actually use the board:
 - Benny tasks were moved below sign-off, because they are after the shift or only when needed.
 - John’s care chores were raised in priority and sorted above housework.
 - Weekly chores were moved to Monday, monthly chores to the 1st, so they reset with the week or month.
-- 30-minute reminders were removed because they were assigned to the admin email and flooding that inbox.
+- 30-minute reminders were removed because they were assigned to the admin email and flooding that inbox. The account auto-reminder was also turned off so those reminders would not come back.
 
 The user also asked whether activity reporting could replace sign-off comments. Reporting can show who completed a task and when. Comments are still the place for an exception or something left open. Sign-off automation was paused because caregivers already handle handoff themselves. Supervisor approval of completions was left on the table and not built.
 
@@ -306,6 +310,8 @@ The user asked whether this was reliable. The answer given at the time still hol
 The sheet notes include same-day coverage, training, and days off. A once-a-day assignment would miss a swap that happens after the morning read. The chosen times are 15 minutes before each shift: 6:15 AM, 12:45 PM, and 6:45 PM ET.
 
 The user asked whether NOTES could drive exceptions. The agent could parse some cover notes, with limits: a cover that starts mid-shift cannot split one shift’s chore block. The user decided to leave NOTES alone: “we can let the caregivers work it out amongst themselves.” The live prompts therefore ignore NOTES even when a note says someone is off or covering.
+
+Same-day sheet notes do appear. On December 21 the afternoon cell said Michael and NOTES said “PAV OFF.” The afternoon run used the cell name and ignored the note.
 
 ### 4.6 Why blank cells do not clear assignees
 
@@ -415,7 +421,7 @@ Replace `gid=0` with the current month’s gid.
 These are the open items, in the order they block a real caregiver rollout:
 
 1. Invite each caregiver to Todoist and record the real name-to-user-id map. Until then, keep the test mapping.
-2. Identify SS, or leave Benny’s medicine on the test account.
+2. Identify SS, or leave Benny’s medicine on the test account. Confirm that M is Michael and P is Pav.
 3. Fill January names, and keep automatic republish on.
 4. Decide whether Health should stay visible to the whole team, including Eisa, or be restricted.
 5. Decide whether caregivers will log Health entries as one task per reading, with one photo per comment.
@@ -423,6 +429,7 @@ These are the open items, in the order they block a real caregiver rollout:
 7. After the test, change the three timer prompts so each sheet name assigns that person’s Todoist id. Keep the blank-cell and ignore-NOTES rules unless the user changes them.
 8. Before March 2027, move the UTC crons one hour earlier for daylight saving.
 9. Keep renewing the three timers. They currently expire on December 27, 2026.
+10. If weekly or monthly owners change, update those Todoist assignees by hand. No timer does that today.
 
 ---
 
