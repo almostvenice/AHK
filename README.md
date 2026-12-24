@@ -1,5 +1,7 @@
 # Accessibility AutoHotkey Scripts
 
+Caregiver roster and Todoist operating notes are in [CAREGIVER_TODOIST_HANDOFF.md](CAREGIVER_TODOIST_HANDOFF.md).
+
 A collection of AutoHotkey scripts designed to enhance productivity and accessibility for eye-gaze users, particularly when used in conjunction with PhraseExpander.
 
 ## 🎯 Purpose
