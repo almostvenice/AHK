@@ -75,12 +75,19 @@ WaitForZoomIt(timeoutMs) {
 }
 
 SendZoomItHotkey(hotkeyId) {
-    hwnd := ZoomItWindow()
-    if !hwnd
-        return false
-    ; ZoomIt's own Record menu posts this same message to its hidden window.
-    PostMessage 0x0312, hotkeyId, 1, , "ahk_id " hwnd
-    return true
+    ; ZoomIt's command window is hidden. A plain ahk_id title is ignored while
+    ; hidden windows are off, which raises "Target window not found".
+    previous := DetectHiddenWindows(true)
+    hwnd := WinExist("ahk_class ZoomitClass")
+    posted := false
+    if hwnd {
+        try {
+            PostMessage 0x0312, hotkeyId, 1, , hwnd
+            posted := true
+        }
+    }
+    DetectHiddenWindows previous
+    return posted
 }
 
 FindZoomIt() {
@@ -147,7 +154,7 @@ CompleteRecordingSave() {
     title := "ZoomIt: Save Video As"
     if !WinExist(title)
         return
-    WinActivate title
+    try WinActivate title
     WinWaitActive title, , 3
 
     folder := "C:\Users\pyjoh\OneDrive\Pictures\Screenshots\" FormatTime(, "yyyy-MM")
@@ -172,7 +179,7 @@ ClickSaveButton(title) {
         catch
             continue
         if InStr(text, "Save") {
-            ControlClick ctrl, title
+            try ControlClick ctrl, title
             return true
         }
     }
