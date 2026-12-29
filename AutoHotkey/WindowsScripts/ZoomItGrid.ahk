@@ -30,8 +30,18 @@ else if action = "box"
     HoldShape(false)
 else if action = "arrow"
     HoldShape(true)
-else if action = "highlight"
+else if action = "highlight" || action = "highlight-yellow"
     SelectTool("{Shift down}y{Shift up}")
+else if action = "highlight-red"
+    SelectTool("{Shift down}r{Shift up}")
+else if action = "highlight-green"
+    SelectTool("{Shift down}g{Shift up}")
+else if action = "highlight-blue"
+    SelectTool("{Shift down}b{Shift up}")
+else if action = "highlight-orange"
+    SelectTool("{Shift down}o{Shift up}")
+else if action = "highlight-pink"
+    SelectTool("{Shift down}p{Shift up}")
 else if action = "blur"
     SelectTool("x")
 else if action = "record"
@@ -151,10 +161,19 @@ ToggleRecord() {
 SelectTool(keys) {
     if !EnsureZoomIt()
         return
+    ; The Grid dwell that chose the tool is still releasing. Wait, then make
+    ; sure draw mode is up before changing the pen.
+    KeyWait "LButton"
+    Sleep 200
     if !ZoomItVisible()
         StartAnnotate()
-    Sleep 150
+    deadline := A_TickCount + 2000
+    while A_TickCount < deadline && !ZoomItVisible()
+        Sleep 50
+    Sleep 200
     SendEvent "{Shift up}{Ctrl up}{Alt up}"
+    SendEvent keys
+    Sleep 150
     SendEvent keys
 }
 
@@ -295,7 +314,8 @@ CaptureScreen() {
 
 SaveAnnotation() {
     Sleep 300
-    SaveRect(0, 0, A_ScreenWidth, A_ScreenHeight, "Annotate")
+    GridEditArea(&x, &y, &w, &h)
+    SaveRect(x, y, w, h, "Annotate")
     CloseCaptureView()
 }
 
@@ -329,16 +349,58 @@ ShowCapture(path) {
         imgW := A_ScreenWidth
         imgH := A_ScreenHeight
     }
-    scale := Min(A_ScreenWidth / imgW, A_ScreenHeight / imgH, 1)
+    ; Keep the capture in the area above the open Grid so the annotate
+    ; buttons stay visible and usable.
+    GridEditArea(&editX, &editY, &editW, &editH)
+    scale := Min(editW / imgW, editH / imgH, 1)
     drawW := Max(1, Round(imgW * scale))
     drawH := Max(1, Round(imgH * scale))
-    drawX := (A_ScreenWidth - drawW) // 2
-    drawY := (A_ScreenHeight - drawH) // 2
+    drawX := (editW - drawW) // 2
+    drawY := (editH - drawH) // 2
     viewer.Add("Picture", "x" drawX " y" drawY " w" drawW " h" drawH, path)
-    viewer.Show("x0 y0 w" A_ScreenWidth " h" A_ScreenHeight " NoActivate")
+    viewer.Show("x" editX " y" editY " w" editW " h" editH " NoActivate")
     Sleep 400
     StartAnnotate()
     WinWaitClose "ZoomItCapture"
+}
+
+GridEditArea(&editX, &editY, &editW, &editH) {
+    editX := 0
+    editY := 0
+    editW := A_ScreenWidth
+    editH := A_ScreenHeight
+    bestArea := 0
+    gridX := 0
+    gridY := 0
+    gridW := 0
+    gridH := 0
+    for hwnd in WinGetList("ahk_exe Grid 3.exe") {
+        try WinGetPos &x, &y, &w, &h, "ahk_id " hwnd
+        catch
+            continue
+        if (w < 200 || h < 40)
+            continue
+        area := w * h
+        if (area > bestArea) {
+            bestArea := area
+            gridX := x
+            gridY := y
+            gridW := w
+            gridH := h
+        }
+    }
+    if bestArea = 0
+        return
+    ; Bottom-docked Grid: use the screen above it.
+    if (gridY > 40 && gridY + gridH >= A_ScreenHeight - 8) {
+        editH := gridY
+        return
+    }
+    ; Top-docked Grid: use the screen below it.
+    if (gridY <= 8 && gridH < A_ScreenHeight - 40) {
+        editY := gridY + gridH
+        editH := A_ScreenHeight - editY
+    }
 }
 
 GetImageSize(path, &imgW, &imgH) {
