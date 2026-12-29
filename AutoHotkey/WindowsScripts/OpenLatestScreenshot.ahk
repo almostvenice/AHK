@@ -1,7 +1,7 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Off
 
-folder := EnvGet("USERPROFILE") "\Pictures\Screenshots"
+folder := "C:\Users\pyjoh\OneDrive\Pictures\Screenshots"
 if !DirExist(folder)
     ExitApp
 

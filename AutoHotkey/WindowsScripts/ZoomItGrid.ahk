@@ -2,7 +2,7 @@
 #SingleInstance Off
 
 ; Grid starts this with one argument. ZoomIt must already be installed.
-; Capture actions save a PNG under Pictures\Screenshots so the user is not
+; Capture actions save a PNG under the OneDrive Screenshots folder so the user is not
 ; left in ZoomIt's Save As dialog. Draw, record, copy, and launch use ZoomIt.
 
 CoordMode "Mouse", "Screen"
@@ -12,10 +12,12 @@ action := A_Args.Length ? A_Args[1] : ""
 if action = ""
     ExitApp
 
-if action = "launch"
+if action = "launch" {
     EnsureZoomIt()
+    StartRecordingSaveWatch()
+}
 else if action = "annotate"
-    StartAnnotate()
+    OpenLastCapture()
 else if action = "snip"
     CaptureSnip()
 else if action = "last"
@@ -30,17 +32,19 @@ else if action = "arrow"
     HoldShape(true)
 else if action = "record"
     ToggleRecord()
+else if action = "watchsave"
+    WatchRecordingSave()
 else if action = "save"
     SaveAnnotation()
 else if action = "openlast"
     OpenLastCapture()
 else if action = "minimize"
-    Send "{Esc}"
+    CloseCaptureView()
 
 ExitApp
 
 EnsureZoomIt() {
-    if ZoomItRunning()
+    if ZoomItWindow()
         return true
     exe := FindZoomIt()
     if exe = ""
@@ -50,17 +54,33 @@ EnsureZoomIt() {
 }
 
 ZoomItRunning() {
-    return ProcessExist("ZoomIt64.exe") || ProcessExist("ZoomIt.exe") || ProcessExist("PowerToys.ZoomIt.exe")
+    return ZoomItWindow() != 0
+}
+
+ZoomItWindow() {
+    previous := DetectHiddenWindows(true)
+    hwnd := WinExist("ahk_class ZoomitClass")
+    DetectHiddenWindows previous
+    return hwnd
 }
 
 WaitForZoomIt(timeoutMs) {
     deadline := A_TickCount + timeoutMs
     while A_TickCount < deadline {
-        if ZoomItRunning()
+        if ZoomItWindow()
             return true
         Sleep 100
     }
-    return ZoomItRunning()
+    return ZoomItWindow() != 0
+}
+
+SendZoomItHotkey(hotkeyId) {
+    hwnd := ZoomItWindow()
+    if !hwnd
+        return false
+    ; ZoomIt's own Record menu posts this same message to its hidden window.
+    PostMessage 0x0312, hotkeyId, 1, , "ahk_id " hwnd
+    return true
 }
 
 FindZoomIt() {
@@ -88,14 +108,75 @@ StartAnnotate() {
     if !EnsureZoomIt()
         return
     Sleep 200
-    Send "^2"
+    if !SendZoomItHotkey(1)
+        SendEvent "{Ctrl down}2{Ctrl up}"
 }
 
 ToggleRecord() {
     if !EnsureZoomIt()
         return
+    KeyWait "LButton"
     Sleep 200
-    Send "^5"
+    if !SendZoomItHotkey(5)
+        SendEvent "{Ctrl down}5{Ctrl up}"
+    StartRecordingSaveWatch()
+}
+
+StartRecordingSaveWatch() {
+    previous := DetectHiddenWindows(true)
+    watching := WinExist("ZoomItRecordWatch")
+    DetectHiddenWindows previous
+    if watching
+        return
+    Run '"' A_AhkPath '" "' A_ScriptFullPath '" watchsave'
+}
+
+WatchRecordingSave() {
+    watcher := Gui(, "ZoomItRecordWatch")
+    watcher.Show("Hide")
+    ; Stay up for a long recording. The save dialog appears after stop.
+    if !WinWait("ZoomIt: Save Video As", , 28800) {
+        watcher.Destroy()
+        return
+    }
+    CompleteRecordingSave()
+    watcher.Destroy()
+}
+
+CompleteRecordingSave() {
+    title := "ZoomIt: Save Video As"
+    if !WinExist(title)
+        return
+    WinActivate title
+    WinWaitActive title, , 3
+
+    folder := "C:\Users\pyjoh\OneDrive\Pictures\Screenshots\" FormatTime(, "yyyy-MM")
+    DirCreate folder
+    ext := ".mp4"
+    try current := ControlGetText("Edit1", title)
+    catch
+        current := ""
+    if InStr(current, ".gif")
+        ext := ".gif"
+    full := folder "\Recording " FormatTime(, "yyyy-MM-dd HHmmss") ext
+
+    try ControlSetText full, "Edit1", title
+    Sleep 200
+    if !ClickSaveButton(title)
+        Send "{Enter}"
+}
+
+ClickSaveButton(title) {
+    for ctrl in ["Button2", "Button1", "Button3"] {
+        try text := ControlGetText(ctrl, title)
+        catch
+            continue
+        if InStr(text, "Save") {
+            ControlClick ctrl, title
+            return true
+        }
+    }
+    return false
 }
 
 HoldShape(arrow) {
@@ -128,7 +209,7 @@ CaptureSnip() {
     h := Abs(y2 - y1)
     if (w < 8 || h < 8)
         ExitApp
-    SaveRect(x, y, w, h, "Snip")
+    ShowCapture(SaveRect(x, y, w, h, "Snip"))
 }
 
 CaptureLast() {
@@ -138,7 +219,7 @@ CaptureLast() {
     parts := StrSplit(Trim(FileRead(state)), ",")
     if parts.Length < 4
         ExitApp
-    SaveRect(Integer(parts[1]), Integer(parts[2]), Integer(parts[3]), Integer(parts[4]), "Snip")
+    ShowCapture(SaveRect(Integer(parts[1]), Integer(parts[2]), Integer(parts[3]), Integer(parts[4]), "Snip"))
 }
 
 CaptureWindow() {
@@ -158,28 +239,49 @@ CaptureWindow() {
         return
     if (w < 8 || h < 8)
         return
-    SaveRect(x, y, w, h, "Window")
+    ShowCapture(SaveRect(x, y, w, h, "Window"))
 }
 
 CaptureScreen() {
-    SaveRect(0, 0, A_ScreenWidth, A_ScreenHeight, "Screen")
+    ShowCapture(SaveRect(0, 0, A_ScreenWidth, A_ScreenHeight, "Screen"))
 }
 
 SaveAnnotation() {
     Sleep 300
     SaveRect(0, 0, A_ScreenWidth, A_ScreenHeight, "Annotate")
-    Send "{Esc}"
+    CloseCaptureView()
 }
 
 OpenLastCapture() {
     latest := LatestScreenshot()
-    if latest = ""
+    if latest = "" {
+        StartAnnotate()
         return
-    Run '"' latest '"'
+    }
+    ShowCapture(latest)
+}
+
+CloseCaptureView() {
+    Send "{Esc}"
+    if WinExist("ZoomItCapture")
+        WinClose "ZoomItCapture"
+}
+
+ShowCapture(path) {
+    if path = "" || !FileExist(path)
+        return
+    if WinExist("ZoomItCapture")
+        WinClose "ZoomItCapture"
+    viewer := Gui(, "ZoomItCapture")
+    viewer.OnEvent("Close", (*) => ExitApp())
+    viewer.Add("Picture", "w" A_ScreenWidth " h" A_ScreenHeight, path)
+    viewer.Show("Maximize")
+    StartAnnotate()
+    WinWaitClose "ZoomItCapture"
 }
 
 LatestScreenshot() {
-    folder := EnvGet("USERPROFILE") "\Pictures\Screenshots"
+    folder := "C:\Users\pyjoh\OneDrive\Pictures\Screenshots"
     if !DirExist(folder)
         return ""
     latest := ""
@@ -194,13 +296,14 @@ LatestScreenshot() {
 }
 
 SaveRect(x, y, w, h, prefix) {
-    folder := EnvGet("USERPROFILE") "\Pictures\Screenshots\" FormatTime(, "yyyy-MM")
+    folder := "C:\Users\pyjoh\OneDrive\Pictures\Screenshots\" FormatTime(, "yyyy-MM")
     DirCreate folder
     path := folder "\" prefix " " FormatTime(, "yyyy-MM-dd HHmmss") ".png"
     SaveScreenRect(x, y, w, h, path)
     state := A_Temp "\ZoomItGrid-last.txt"
     try FileDelete state
     FileAppend x "," y "," w "," h, state
+    return path
 }
 
 SaveScreenRect(x, y, w, h, path) {

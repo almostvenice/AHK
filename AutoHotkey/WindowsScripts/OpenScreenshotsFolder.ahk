@@ -6,4 +6,4 @@ if !A_IsAdmin {
 }
 
 ; Opens the Screenshots folder
-Run EnvGet("USERPROFILE") "\Pictures\Screenshots"
+Run "C:\Users\pyjoh\OneDrive\Pictures\Screenshots"

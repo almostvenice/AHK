@@ -24,7 +24,7 @@ h := Abs(y2 - y1)
 if (w < 8 || h < 8)
     ExitApp
 
-folder := EnvGet("USERPROFILE") "\Pictures\Screenshots\" FormatTime(, "yyyy-MM")
+folder := "C:\Users\pyjoh\OneDrive\Pictures\Screenshots\" FormatTime(, "yyyy-MM")
 DirCreate folder
 path := folder "\Snip " FormatTime(, "yyyy-MM-dd HHmmss") ".png"
 SaveScreenRect(x, y, w, h, path)
