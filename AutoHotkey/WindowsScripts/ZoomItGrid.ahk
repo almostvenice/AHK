@@ -30,6 +30,10 @@ else if action = "box"
     HoldShape(false)
 else if action = "arrow"
     HoldShape(true)
+else if action = "highlight"
+    SelectTool("{Shift down}y{Shift up}")
+else if action = "blur"
+    SelectTool("x")
 else if action = "record"
     ToggleRecord()
 else if action = "watchsave"
@@ -111,22 +115,47 @@ FindZoomIt() {
     return ""
 }
 
+ZoomItVisible() {
+    previous := DetectHiddenWindows(false)
+    hwnd := WinExist("ahk_class ZoomitClass")
+    DetectHiddenWindows previous
+    return hwnd
+}
+
 StartAnnotate() {
     if !EnsureZoomIt()
         return
     Sleep 200
-    if !SendZoomItHotkey(1)
-        SendEvent "{Ctrl down}2{Ctrl up}"
+    ; Leave a leftover zoom, then enter draw without zoom. Ctrl+2 is ignored
+    ; while ZoomIt is already zoomed, which left the last capture magnified.
+    SendEvent "{Ctrl up}{Shift up}{Alt up}"
+    if ZoomItVisible() {
+        SendEvent "{Esc}"
+        Sleep 250
+    }
+    SendEvent "{Ctrl down}2{Ctrl up}"
 }
 
 ToggleRecord() {
     if !EnsureZoomIt()
         return
     KeyWait "LButton"
-    Sleep 200
-    if !SendZoomItHotkey(5)
-        SendEvent "{Ctrl down}5{Ctrl up}"
+    Sleep 300
+    ; A posted record message was accepted and then ignored. Ctrl+5 is the
+    ; shortcut that already starts and stops recording on this tablet.
+    SendEvent "{Ctrl up}{Shift up}{Alt up}"
+    SendEvent "{Ctrl down}5{Ctrl up}"
     StartRecordingSaveWatch()
+}
+
+SelectTool(keys) {
+    if !EnsureZoomIt()
+        return
+    if !ZoomItVisible()
+        StartAnnotate()
+    Sleep 150
+    SendEvent "{Shift up}{Ctrl up}{Alt up}"
+    SendEvent keys
 }
 
 StartRecordingSaveWatch() {
@@ -167,7 +196,18 @@ CompleteRecordingSave() {
         ext := ".gif"
     full := folder "\Recording " FormatTime(, "yyyy-MM-dd HHmmss") ext
 
-    try ControlSetText full, "Edit1", title
+    saved := false
+    for ctrl in ["Edit1", "ComboBox1", "ComboBox2"] {
+        try {
+            ControlSetText full, ctrl, title
+            saved := true
+            break
+        }
+    }
+    if !saved {
+        Send "^a"
+        SendText full
+    }
     Sleep 200
     if !ClickSaveButton(title)
         Send "{Enter}"
@@ -279,12 +319,43 @@ ShowCapture(path) {
         return
     if WinExist("ZoomItCapture")
         WinClose "ZoomItCapture"
-    viewer := Gui(, "ZoomItCapture")
+    ; Pixel coordinates, so a snip is not stretched to the screen and then
+    ; captured by ZoomIt as a tight zoom.
+    viewer := Gui("-DPIScale", "ZoomItCapture")
+    viewer.BackColor := "000000"
     viewer.OnEvent("Close", (*) => ExitApp())
-    viewer.Add("Picture", "w" A_ScreenWidth " h" A_ScreenHeight, path)
-    viewer.Show("Maximize")
+    GetImageSize(path, &imgW, &imgH)
+    if (imgW < 1 || imgH < 1) {
+        imgW := A_ScreenWidth
+        imgH := A_ScreenHeight
+    }
+    scale := Min(A_ScreenWidth / imgW, A_ScreenHeight / imgH, 1)
+    drawW := Max(1, Round(imgW * scale))
+    drawH := Max(1, Round(imgH * scale))
+    drawX := (A_ScreenWidth - drawW) // 2
+    drawY := (A_ScreenHeight - drawH) // 2
+    viewer.Add("Picture", "x" drawX " y" drawY " w" drawW " h" drawH, path)
+    viewer.Show("x0 y0 w" A_ScreenWidth " h" A_ScreenHeight " NoActivate")
+    Sleep 400
     StartAnnotate()
     WinWaitClose "ZoomItCapture"
+}
+
+GetImageSize(path, &imgW, &imgH) {
+    imgW := 0
+    imgH := 0
+    token := 0
+    startup := Buffer(A_PtrSize = 8 ? 24 : 16, 0)
+    NumPut("UInt", 1, startup, 0)
+    if DllCall("gdiplus\GdiplusStartup", "Ptr*", &token, "Ptr", startup, "Ptr", 0) != 0
+        return
+    pBitmap := 0
+    if DllCall("gdiplus\GdipCreateBitmapFromFile", "Str", path, "Ptr*", &pBitmap) = 0 {
+        DllCall("gdiplus\GdipGetImageWidth", "Ptr", pBitmap, "UInt*", &imgW)
+        DllCall("gdiplus\GdipGetImageHeight", "Ptr", pBitmap, "UInt*", &imgH)
+        DllCall("gdiplus\GdipDisposeImage", "Ptr", pBitmap)
+    }
+    try DllCall("gdiplus\GdiplusShutdown", "Ptr", token)
 }
 
 LatestScreenshot() {
