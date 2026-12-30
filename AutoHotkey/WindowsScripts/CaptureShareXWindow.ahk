@@ -85,30 +85,58 @@ PointInRect(px, py, x, y, w, h) {
 }
 
 WindowAtPoint(mx, my) {
+    ; Prefer the window that would actually receive a click. A rectangle scan
+    ; can land on the desktop or another full-screen window behind the target.
+    hwnd := WindowRootFromPoint(mx, my)
+    if IsCaptureTarget(hwnd)
+        return hwnd
     for hwnd in WinGetList() {
-        if !DllCall("IsWindowVisible", "Ptr", hwnd)
-            continue
-        if WindowCloaked(hwnd)
-            continue
-        try exe := WinGetProcessName("ahk_id " hwnd)
-        catch
-            continue
-        if exe = "Grid 3.exe" || exe = "AutoHotkey64.exe" || exe = "AutoHotkey.exe"
-            continue
-        try title := WinGetTitle("ahk_id " hwnd)
-        catch
-            title := ""
-        if title = "Program Manager"
+        if !IsCaptureTarget(hwnd)
             continue
         try WinGetPos &x, &y, &w, &h, "ahk_id " hwnd
         catch
-            continue
-        if (w < 80 || h < 80)
             continue
         if PointInRect(mx, my, x, y, w, h)
             return hwnd
     }
     return 0
+}
+
+WindowRootFromPoint(mx, my) {
+    packed := ((my & 0xFFFFFFFF) << 32) | (mx & 0xFFFFFFFF)
+    hwnd := DllCall("user32\WindowFromPoint", "Int64", packed, "Ptr")
+    if !hwnd
+        return 0
+    root := DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr")
+    return root ? root : hwnd
+}
+
+IsCaptureTarget(hwnd) {
+    if !hwnd
+        return false
+    if !DllCall("IsWindowVisible", "Ptr", hwnd)
+        return false
+    if WindowCloaked(hwnd)
+        return false
+    try exe := WinGetProcessName("ahk_id " hwnd)
+    catch
+        return false
+    if exe = "Grid 3.exe" || exe = "AutoHotkey64.exe" || exe = "AutoHotkey.exe" || exe = "TextInputHost.exe"
+        return false
+    try title := WinGetTitle("ahk_id " hwnd)
+    catch
+        title := ""
+    if title = "Program Manager"
+        return false
+    try winClass := WinGetClass("ahk_id " hwnd)
+    catch
+        winClass := ""
+    if winClass = "Progman" || winClass = "WorkerW" || winClass = "Shell_TrayWnd"
+        return false
+    try WinGetPos &x, &y, &w, &h, "ahk_id " hwnd
+    catch
+        return false
+    return w >= 80 && h >= 80
 }
 
 WindowCloaked(hwnd) {

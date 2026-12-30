@@ -44,6 +44,12 @@ else if action = "highlight-pink"
     SelectTool("p", true)
 else if action = "blur"
     SelectTool("x")
+else if action = "size-small"
+    SetPenSize("small")
+else if action = "size-medium"
+    SetPenSize("medium")
+else if action = "size-large"
+    SetPenSize("large")
 else if action = "record"
     ToggleRecord()
 else if action = "watchsave"
@@ -168,6 +174,13 @@ StartAnnotate() {
     }
     if CursorClippedToBox()
         ReleaseCursorClip()
+    ; ZoomIt keeps the last pen, including a highlighter. Annotate starts on
+    ; the ordinary pen so a later drag is a mark, not a leftover highlight.
+    UseDrawingPen()
+    ; Pen-width keys are arrows. If Ctrl is not seen, those arrows zoom and
+    ; ZoomIt clips the pointer to the crop, which can sit off the Grid.
+    if RecoverIfClipped()
+        UseDrawingPen()
 }
 
 CursorClippedToBox() {
@@ -185,6 +198,37 @@ ReleaseCursorClip() {
     DllCall("ClipCursor", "Ptr", 0)
 }
 
+RecoverIfClipped() {
+    ; ZoomIt clips the pointer while drawing in a zoomed crop. Releasing the
+    ; clip is not enough: the next ZoomIt frame clips it again. Leave zoom and
+    ; re-enter draw without zoom so the Grid can be reached.
+    if !CursorClippedToBox()
+        return false
+    SendEvent "{Ctrl up}{Shift up}{Alt up}"
+    SendEvent "{Esc}"
+    Sleep 300
+    ReleaseCursorClip()
+    if !EnsureZoomIt()
+        return true
+    SendConfiguredZoomItHotkey("DrawToggleKey", 0x0433)
+    deadline := A_TickCount + 2000
+    while A_TickCount < deadline && !ZoomItVisible()
+        Sleep 50
+    Sleep 450
+    if CursorClippedToBox() {
+        SendEvent "{Esc}"
+        Sleep 300
+        SendConfiguredZoomItHotkey("DrawToggleKey", 0x0433)
+        deadline := A_TickCount + 2000
+        while A_TickCount < deadline && !ZoomItVisible()
+            Sleep 50
+        Sleep 450
+    }
+    if CursorClippedToBox()
+        ReleaseCursorClip()
+    return true
+}
+
 ToggleRecord() {
     if !EnsureZoomIt() {
         RecordTip("ZoomIt is not running")
@@ -195,12 +239,64 @@ ToggleRecord() {
     if RecordCommandTooSoon()
         return
     RememberRecordCommand()
+    ; A leftover save dialog blocks the next record toggle. Finish that save
+    ; instead of sending another start command that ZoomIt will ignore.
+    saveHwnd := FindRecordingSaveDialog()
+    if saveHwnd {
+        CompleteRecordingSave(saveHwnd)
+        return
+    }
+    recording := RecordingBorderVisible()
+    if !recording {
+        ; Annotate leaves ZoomIt in draw mode. Record is unreliable until that
+        ; overlay is closed and the pointer clip is released.
+        LeaveDrawMode()
+    }
     ; Start the save watcher before the toggle, so the dialog that appears
     ; after stop is already being watched.
     StartRecordingSaveWatch()
     ; Send the record toggle saved in ZoomIt options. This tablet uses Alt+5
     ; because Ctrl+5 is already registered by another program.
     SendConfiguredZoomItHotkey("RecordToggleKey", 0x0435)
+    if recording
+        return
+    if WaitForRecordingBorder(1500)
+        return
+    ; The hotkey can miss if ZoomIt did not see Alt+5. Post the same Record
+    ; command ZoomIt's tray menu uses.
+    SendZoomItCommand(5)
+    if WaitForRecordingBorder(1500)
+        return
+    RecordTip("Recording did not start")
+}
+
+LeaveDrawMode() {
+    SendEvent "{Ctrl up}{Shift up}{Alt up}"
+    ReleaseCursorClip()
+    if ZoomItVisible() {
+        SendEvent "{Esc}"
+        Sleep 300
+    }
+    ReleaseCursorClip()
+    if WinExist("ZoomItCapture")
+        WinClose "ZoomItCapture"
+}
+
+RecordingBorderVisible() {
+    previous := DetectHiddenWindows(false)
+    hwnd := WinExist("ahk_class ZoomitSelectRectangle")
+    DetectHiddenWindows previous
+    return hwnd != 0
+}
+
+WaitForRecordingBorder(timeoutMs) {
+    deadline := A_TickCount + timeoutMs
+    while A_TickCount < deadline {
+        if RecordingBorderVisible()
+            return true
+        Sleep 50
+    }
+    return RecordingBorderVisible()
 }
 
 RecordCommandTooSoon() {
@@ -286,6 +382,104 @@ SelectTool(key, shift := false) {
     Sleep 40
     if shift
         SendEvent "{Shift up}"
+    ; The default pen is a few pixels wide. On this screen that highlighter is
+    ; a small box, and covering a line takes several passes. Widen it so one
+    ; drag marks the area, the way Snipping Tool's highlighter does.
+    SetPenWidth(SelectedPenWidth(shift))
+    if RecoverIfClipped() {
+        hwnd := ZoomItVisible()
+        if !hwnd
+            return
+        try WinActivate "ahk_id " hwnd
+        WinWaitActive "ahk_id " hwnd, , 1
+        SendEvent "{Shift up}{Ctrl up}{Alt up}"
+        Sleep 40
+        if shift {
+            SendEvent "{Shift down}"
+            Sleep 40
+        }
+        SendEvent key
+        Sleep 40
+        if shift
+            SendEvent "{Shift up}"
+        SetPenWidth(SelectedPenWidth(shift))
+    }
+}
+
+UseDrawingPen() {
+    hwnd := ZoomItVisible()
+    if !hwnd
+        return
+    try WinActivate "ahk_id " hwnd
+    WinWaitActive "ahk_id " hwnd, , 1
+    SendEvent "{Shift up}{Ctrl up}{Alt up}"
+    Sleep 40
+    SendEvent "r"
+    Sleep 40
+    ; Highlight leaves a wide marker. Box, arrow, and a new annotate start
+    ; restore the size chosen on the annotate grid.
+    SetPenWidth(SelectedPenWidth(false))
+}
+
+SetPenSize(name) {
+    if !EnsureZoomIt()
+        return
+    KeyWait "LButton"
+    if !ZoomItVisible()
+        StartAnnotate()
+    deadline := A_TickCount + 2000
+    while A_TickCount < deadline && !ZoomItVisible()
+        Sleep 50
+    if !ZoomItVisible()
+        return
+    state := A_Temp "\ZoomItGrid-size.txt"
+    try FileDelete state
+    FileAppend name, state
+    hwnd := ZoomItVisible()
+    try WinActivate "ahk_id " hwnd
+    WinWaitActive "ahk_id " hwnd, , 1
+    SetPenWidth(SelectedPenWidth(false))
+    RecoverIfClipped()
+}
+
+SelectedPenWidth(forHighlight) {
+    size := ""
+    state := A_Temp "\ZoomItGrid-size.txt"
+    if FileExist(state) {
+        try size := Trim(FileRead(state))
+        catch
+            size := ""
+    }
+    if size = "small"
+        return 3
+    if size = "medium"
+        return 16
+    if size = "large"
+        return 38
+    ; Until a size is chosen, highlight stays wide and drawing stays thin.
+    return forHighlight ? 38 : 3
+}
+
+SetPenWidth(upCount) {
+    ; ZoomIt changes pen width only while Ctrl is down. Each arrow step is one
+    ; pixel, from 2 up to 40. Drop to the minimum first so the size is known.
+    ; Bare arrows zoom, and Up zooms in, so do not send them unless Ctrl is
+    ; actually down.
+    SendEvent "{LCtrl down}"
+    Sleep 40
+    if !GetKeyState("LCtrl", "P") && !GetKeyState("Ctrl", "P") {
+        SendEvent "{LCtrl up}"
+        return
+    }
+    loop 40 {
+        SendEvent "{Down}"
+        Sleep 15
+    }
+    loop upCount {
+        SendEvent "{Up}"
+        Sleep 15
+    }
+    SendEvent "{LCtrl up}"
 }
 
 StartRecordingSaveWatch() {
@@ -459,15 +653,42 @@ HoldShape(arrow) {
     if !EnsureZoomIt()
         return
     KeyWait "LButton"
-    Send "{Ctrl down}"
+    if !ZoomItVisible()
+        StartAnnotate()
+    ; A rectangle drawn with the highlighter fills with that color. Switch
+    ; back to the ordinary pen so the box is an outline, and restore the
+    ; chosen pointer size so a previous highlight does not stay wide.
+    UseDrawingPen()
+    if RecoverIfClipped()
+        UseDrawingPen()
+    SendEvent "{Ctrl down}"
     if arrow
-        Send "{Shift down}"
-    finished := false
-    if KeyWait("LButton", "D T60") && KeyWait("LButton", "T60")
-        finished := true
-    Send "{Ctrl up}"
+        SendEvent "{Shift down}"
+    deadline := A_TickCount + 60000
+    down := false
+    while A_TickCount < deadline {
+        if CursorClippedToBox()
+            break
+        if GetKeyState("LButton", "P") {
+            down := true
+            break
+        }
+        Sleep 30
+    }
+    if down {
+        while A_TickCount < deadline && GetKeyState("LButton", "P") {
+            if CursorClippedToBox()
+                break
+            Sleep 30
+        }
+    }
+    SendEvent "{Ctrl up}"
     if arrow
-        Send "{Shift up}"
+        SendEvent "{Shift up}"
+    ; If ZoomIt zoomed and clipped the pointer, leave that crop so the Grid
+    ; Close and Back cells can be reached again.
+    if RecoverIfClipped()
+        UseDrawingPen()
 }
 
 CaptureSnip() {
@@ -646,30 +867,58 @@ PointInRect(px, py, x, y, w, h) {
 }
 
 WindowAtPoint(mx, my) {
+    ; Prefer the window that would actually receive a click. A rectangle scan
+    ; can land on the desktop or another full-screen window behind the target.
+    hwnd := WindowRootFromPoint(mx, my)
+    if IsCaptureTarget(hwnd)
+        return hwnd
     for hwnd in WinGetList() {
-        if !DllCall("IsWindowVisible", "Ptr", hwnd)
-            continue
-        if WindowCloaked(hwnd)
-            continue
-        try exe := WinGetProcessName("ahk_id " hwnd)
-        catch
-            continue
-        if exe = "Grid 3.exe" || exe = "AutoHotkey64.exe" || exe = "AutoHotkey.exe"
-            continue
-        try title := WinGetTitle("ahk_id " hwnd)
-        catch
-            title := ""
-        if title = "ZoomItCapture" || title = "ZoomItRecordWatch" || title = "Program Manager"
+        if !IsCaptureTarget(hwnd)
             continue
         try WinGetPos &x, &y, &w, &h, "ahk_id " hwnd
         catch
-            continue
-        if (w < 80 || h < 80)
             continue
         if PointInRect(mx, my, x, y, w, h)
             return hwnd
     }
     return 0
+}
+
+WindowRootFromPoint(mx, my) {
+    packed := ((my & 0xFFFFFFFF) << 32) | (mx & 0xFFFFFFFF)
+    hwnd := DllCall("user32\WindowFromPoint", "Int64", packed, "Ptr")
+    if !hwnd
+        return 0
+    root := DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr")
+    return root ? root : hwnd
+}
+
+IsCaptureTarget(hwnd) {
+    if !hwnd
+        return false
+    if !DllCall("IsWindowVisible", "Ptr", hwnd)
+        return false
+    if WindowCloaked(hwnd)
+        return false
+    try exe := WinGetProcessName("ahk_id " hwnd)
+    catch
+        return false
+    if exe = "Grid 3.exe" || exe = "AutoHotkey64.exe" || exe = "AutoHotkey.exe" || exe = "TextInputHost.exe"
+        return false
+    try title := WinGetTitle("ahk_id " hwnd)
+    catch
+        title := ""
+    if title = "ZoomItCapture" || title = "ZoomItRecordWatch" || title = "Program Manager"
+        return false
+    try winClass := WinGetClass("ahk_id " hwnd)
+    catch
+        winClass := ""
+    if winClass = "Progman" || winClass = "WorkerW" || winClass = "Shell_TrayWnd"
+        return false
+    try WinGetPos &x, &y, &w, &h, "ahk_id " hwnd
+    catch
+        return false
+    return w >= 80 && h >= 80
 }
 
 WindowCloaked(hwnd) {
