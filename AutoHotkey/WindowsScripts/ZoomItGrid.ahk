@@ -31,17 +31,17 @@ else if action = "box"
 else if action = "arrow"
     HoldShape(true)
 else if action = "highlight" || action = "highlight-yellow"
-    SelectTool("{Shift down}y{Shift up}")
+    SelectTool("y", true)
 else if action = "highlight-red"
-    SelectTool("{Shift down}r{Shift up}")
+    SelectTool("r", true)
 else if action = "highlight-green"
-    SelectTool("{Shift down}g{Shift up}")
+    SelectTool("g", true)
 else if action = "highlight-blue"
-    SelectTool("{Shift down}b{Shift up}")
+    SelectTool("b", true)
 else if action = "highlight-orange"
-    SelectTool("{Shift down}o{Shift up}")
+    SelectTool("o", true)
 else if action = "highlight-pink"
-    SelectTool("{Shift down}p{Shift up}")
+    SelectTool("p", true)
 else if action = "blur"
     SelectTool("x")
 else if action = "record"
@@ -52,7 +52,7 @@ else if action = "save"
     SaveAnnotation()
 else if action = "openlast"
     OpenLastCapture()
-else if action = "minimize"
+else if action = "minimize" || action = "close"
     CloseCaptureView()
 
 ExitApp
@@ -88,20 +88,24 @@ WaitForZoomIt(timeoutMs) {
     return ZoomItWindow() != 0
 }
 
-SendZoomItHotkey(hotkeyId) {
-    ; ZoomIt's command window is hidden. A plain ahk_id title is ignored while
-    ; hidden windows are off, which raises "Target window not found".
+SendZoomItCommand(hotkeyId) {
+    ; Same message ZoomIt's tray menu posts for Record. SendMessage waits until
+    ; ZoomIt has handled it. The command window is hidden, so target the HWND.
     previous := DetectHiddenWindows(true)
     hwnd := WinExist("ahk_class ZoomitClass")
-    posted := false
+    sent := false
     if hwnd {
         try {
-            PostMessage 0x0312, hotkeyId, 1, , hwnd
-            posted := true
+            SendMessage 0x0312, hotkeyId, 1, , hwnd, , , , 8000
+            sent := true
+        } catch TimeoutError {
+            ; The command reached ZoomIt. A second toggle would stop a recording
+            ; that already started.
+            sent := true
         }
     }
     DetectHiddenWindows previous
-    return posted
+    return sent
 }
 
 FindZoomIt() {
@@ -136,45 +140,152 @@ StartAnnotate() {
     if !EnsureZoomIt()
         return
     Sleep 200
-    ; Leave a leftover zoom, then enter draw without zoom. Ctrl+2 is ignored
-    ; while ZoomIt is already zoomed, which left the last capture magnified.
+    ; Leave a leftover zoom, then enter draw without zoom. The draw shortcut is
+    ; ignored while ZoomIt is already zoomed, which left the last capture magnified.
     SendEvent "{Ctrl up}{Shift up}{Alt up}"
     if ZoomItVisible() {
         SendEvent "{Esc}"
         Sleep 250
     }
-    SendEvent "{Ctrl down}2{Ctrl up}"
+    ; Send the draw toggle saved in ZoomIt options. This tablet uses Alt+3
+    ; because Ctrl+2 is already registered by another program.
+    SendConfiguredZoomItHotkey("DrawToggleKey", 0x0433)
+    deadline := A_TickCount + 2000
+    while A_TickCount < deadline && !ZoomItVisible()
+        Sleep 50
+    ; Draw without zoom still enters ZoomIt's zoom window first. If that zoom
+    ; has not settled, the capture stays magnified and the pointer is clipped
+    ; to the zoom box until a click lands.
+    Sleep 450
+    if CursorClippedToBox() {
+        SendEvent "{Esc}"
+        Sleep 300
+        SendConfiguredZoomItHotkey("DrawToggleKey", 0x0433)
+        deadline := A_TickCount + 2000
+        while A_TickCount < deadline && !ZoomItVisible()
+            Sleep 50
+        Sleep 450
+    }
+    if CursorClippedToBox()
+        ReleaseCursorClip()
+}
+
+CursorClippedToBox() {
+    rc := Buffer(16, 0)
+    if !DllCall("GetClipCursor", "Ptr", rc)
+        return false
+    left := NumGet(rc, 0, "Int")
+    top := NumGet(rc, 4, "Int")
+    right := NumGet(rc, 8, "Int")
+    bottom := NumGet(rc, 12, "Int")
+    return (right - left) < A_ScreenWidth - 16 || (bottom - top) < A_ScreenHeight - 16
+}
+
+ReleaseCursorClip() {
+    DllCall("ClipCursor", "Ptr", 0)
 }
 
 ToggleRecord() {
-    if !EnsureZoomIt()
+    if !EnsureZoomIt() {
+        RecordTip("ZoomIt is not running")
         return
-    KeyWait "LButton"
-    Sleep 300
-    ; A posted record message was accepted and then ignored. Ctrl+5 is the
-    ; shortcut that already starts and stops recording on this tablet.
-    SendEvent "{Ctrl up}{Shift up}{Alt up}"
-    SendEvent "{Ctrl down}5{Ctrl up}"
-    StartRecordingSaveWatch()
-}
-
-SelectTool(keys) {
-    if !EnsureZoomIt()
-        return
-    ; The Grid dwell that chose the tool is still releasing. Wait, then make
-    ; sure draw mode is up before changing the pen.
+    }
     KeyWait "LButton"
     Sleep 200
+    if RecordCommandTooSoon()
+        return
+    RememberRecordCommand()
+    ; Start the save watcher before the toggle, so the dialog that appears
+    ; after stop is already being watched.
+    StartRecordingSaveWatch()
+    ; Send the record toggle saved in ZoomIt options. This tablet uses Alt+5
+    ; because Ctrl+5 is already registered by another program.
+    SendConfiguredZoomItHotkey("RecordToggleKey", 0x0435)
+}
+
+RecordCommandTooSoon() {
+    stamp := A_Temp "\ZoomItGrid-record.txt"
+    if !FileExist(stamp)
+        return false
+    try last := Integer(Trim(FileRead(stamp)))
+    catch
+        return false
+    return last > 0 && (A_TickCount - last) < 1500
+}
+
+RememberRecordCommand() {
+    stamp := A_Temp "\ZoomItGrid-record.txt"
+    try FileDelete stamp
+    FileAppend A_TickCount, stamp
+}
+
+SendConfiguredZoomItHotkey(valueName, fallback) {
+    ; Use the shortcut saved in ZoomIt options. The fallback matches the
+    ; shortcut this tablet could register when the default was already taken.
+    value := fallback
+    try value := RegRead("HKCU\Software\Sysinternals\ZoomIt", valueName)
+    mods := value >> 8
+    vk := value & 0xFF
+    if vk = 0
+        return
+    SendEvent "{Ctrl up}{Shift up}{Alt up}"
+    Sleep 40
+    if mods & 0x02
+        SendEvent "{Ctrl down}"
+    if mods & 0x01
+        SendEvent "{Shift down}"
+    if mods & 0x04
+        SendEvent "{Alt down}"
+    Sleep 40
+    SendEvent "{vk" Format("{:02X}", vk) "}"
+    Sleep 40
+    if mods & 0x04
+        SendEvent "{Alt up}"
+    if mods & 0x01
+        SendEvent "{Shift up}"
+    if mods & 0x02
+        SendEvent "{Ctrl up}"
+}
+
+RecordTip(text) {
+    ToolTip text
+    Sleep 2500
+    ToolTip
+}
+
+SelectTool(key, shift := false) {
+    if !EnsureZoomIt()
+        return
+    ; The Grid dwell that chose the tool is still releasing. Select the tool
+    ; before the two placement dwells start.
+    KeyWait "LButton"
     if !ZoomItVisible()
         StartAnnotate()
     deadline := A_TickCount + 2000
     while A_TickCount < deadline && !ZoomItVisible()
         Sleep 50
-    Sleep 200
+    hwnd := ZoomItVisible()
+    if !hwnd
+        return
+    ; ZoomIt chooses the highlighter from GetKeyState(VK_SHIFT) when the color
+    ; key arrives. ControlSend can deliver that color key after Shift is already
+    ; up in the other process, which leaves an ordinary pencil.
+    try WinActivate "ahk_id " hwnd
+    if !WinWaitActive("ahk_id " hwnd, , 1) {
+        try WinActivate "ahk_id " hwnd
+        WinWaitActive "ahk_id " hwnd, , 1
+    }
+    Sleep 80
     SendEvent "{Shift up}{Ctrl up}{Alt up}"
-    SendEvent keys
-    Sleep 150
-    SendEvent keys
+    Sleep 40
+    if shift {
+        SendEvent "{Shift down}"
+        Sleep 40
+    }
+    SendEvent key
+    Sleep 40
+    if shift
+        SendEvent "{Shift up}"
 }
 
 StartRecordingSaveWatch() {
@@ -190,54 +301,153 @@ WatchRecordingSave() {
     watcher := Gui(, "ZoomItRecordWatch")
     watcher.Show("Hide")
     ; Stay up for a long recording. The save dialog appears after stop.
-    if !WinWait("ZoomIt: Save Video As", , 28800) {
+    hwnd := WaitForRecordingSaveDialog(28800)
+    if !hwnd {
         watcher.Destroy()
         return
     }
-    CompleteRecordingSave()
+    CompleteRecordingSave(hwnd)
     watcher.Destroy()
 }
 
-CompleteRecordingSave() {
-    title := "ZoomIt: Save Video As"
-    if !WinExist(title)
-        return
-    try WinActivate title
-    WinWaitActive title, , 3
-
-    folder := "C:\Users\pyjoh\OneDrive\Pictures\Screenshots\" FormatTime(, "yyyy-MM")
-    DirCreate folder
-    ext := ".mp4"
-    try current := ControlGetText("Edit1", title)
-    catch
-        current := ""
-    if InStr(current, ".gif")
-        ext := ".gif"
-    full := folder "\Recording " FormatTime(, "yyyy-MM-dd HHmmss") ext
-
-    saved := false
-    for ctrl in ["Edit1", "ComboBox1", "ComboBox2"] {
-        try {
-            ControlSetText full, ctrl, title
-            saved := true
-            break
-        }
+WaitForRecordingSaveDialog(timeoutSeconds) {
+    deadline := A_TickCount + timeoutSeconds * 1000
+    while A_TickCount < deadline {
+        hwnd := FindRecordingSaveDialog()
+        if hwnd
+            return hwnd
+        Sleep 200
     }
-    if !saved {
-        Send "^a"
-        SendText full
-    }
-    Sleep 200
-    if !ClickSaveButton(title)
-        Send "{Enter}"
+    return 0
 }
 
-ClickSaveButton(title) {
-    for ctrl in ["Button2", "Button1", "Button3"] {
+FindRecordingSaveDialog() {
+    for hwnd in WinGetList() {
+        try title := WinGetTitle("ahk_id " hwnd)
+        catch
+            continue
+        if InStr(title, "Save Video As") || InStr(title, "Save recording")
+            return hwnd
+        ; ZoomIt 6.01 uses the classic Save As dialog. Match that window only
+        ; when ZoomIt owns it and the suggested name is the recording file.
+        if (title = "Save As" || InStr(title, "Save As")) && IsZoomItRecordingSaveAs(hwnd)
+            return hwnd
+    }
+    return 0
+}
+
+IsZoomItRecordingSaveAs(hwnd) {
+    try proc := WinGetProcessName("ahk_id " hwnd)
+    catch
+        return false
+    if !InStr(proc, "ZoomIt")
+        return false
+    title := "ahk_id " hwnd
+    try controls := WinGetControls(title)
+    catch
+        return false
+    for ctrl in controls {
         try text := ControlGetText(ctrl, title)
         catch
             continue
-        if InStr(text, "Save") {
+        if InStr(text, "Recording") && (InStr(text, ".mp4") || InStr(text, ".gif"))
+            return true
+    }
+    return false
+}
+
+CompleteRecordingSave(hwnd) {
+    if !WinExist("ahk_id " hwnd)
+        return
+    try WinActivate "ahk_id " hwnd
+    WinWaitActive "ahk_id " hwnd, , 3
+
+    folder := "C:\Users\pyjoh\OneDrive\Pictures\Screenshots"
+    DirCreate folder
+    ext := RecordingExtension(hwnd)
+    name := "Recording " FormatTime(, "yyyy-MM-dd HHmmss") ext
+    full := folder "\" name
+
+    ; ZoomIt's save dialog opens in Videos. Point it at Screenshots, then set
+    ; the full path so Save still lands there if the folder box does not move.
+    PointSaveDialogAtFolder(hwnd, folder)
+    if !SetSaveDialogFileName(hwnd, full) {
+        Send "^a"
+        SendText full
+    }
+    Sleep 300
+    if !ClickSaveButton(hwnd)
+        Send "{Enter}"
+    ; The dialog can take a moment to write the file and close.
+    WinWaitClose "ahk_id " hwnd, , 8
+    if WinExist("ahk_id " hwnd) {
+        try WinActivate "ahk_id " hwnd
+        Send "{Enter}"
+        WinWaitClose "ahk_id " hwnd, , 5
+    }
+}
+
+RecordingExtension(hwnd) {
+    title := "ahk_id " hwnd
+    for ctrl in WinGetControls(title) {
+        try text := ControlGetText(ctrl, title)
+        catch
+            continue
+        if InStr(text, ".gif")
+            return ".gif"
+    }
+    return ".mp4"
+}
+
+PointSaveDialogAtFolder(hwnd, folder) {
+    try WinActivate "ahk_id " hwnd
+    WinWaitActive "ahk_id " hwnd, , 2
+    ; Ctrl+L focuses the address bar in the Windows save dialog.
+    Send "^l"
+    Sleep 200
+    Send "^a"
+    SendText folder
+    Send "{Enter}"
+    Sleep 500
+}
+
+SetSaveDialogFileName(hwnd, full) {
+    title := "ahk_id " hwnd
+    fallback := ""
+    for ctrl in WinGetControls(title) {
+        if !InStr(ctrl, "Edit")
+            continue
+        try current := ControlGetText(ctrl, title)
+        catch
+            current := ""
+        ; The filename box already holds the suggested recording name.
+        if InStr(current, "Recording") || InStr(current, ".mp4") || InStr(current, ".gif") {
+            try {
+                ControlSetText full, ctrl, title
+                return true
+            }
+        }
+        if fallback = "" && current = ""
+            fallback := ctrl
+    }
+    if fallback = ""
+        return false
+    try {
+        ControlSetText full, fallback, title
+        return true
+    }
+    return false
+}
+
+ClickSaveButton(hwnd) {
+    title := "ahk_id " hwnd
+    for ctrl in WinGetControls(title) {
+        if !InStr(ctrl, "Button")
+            continue
+        try text := ControlGetText(ctrl, title)
+        catch
+            continue
+        if InStr(text, "Save") && !InStr(text, "Cancel") {
             try ControlClick ctrl, title
             return true
         }
@@ -261,21 +471,94 @@ HoldShape(arrow) {
 }
 
 CaptureSnip() {
+    ; Dwell-to-drag is a real mouse drag. On Explorer it can grab a column
+    ; divider and resize it. Freeze the area above Grid first, so both snip
+    ; dwells land on that picture instead of the live window.
     KeyWait "LButton"
-    if !KeyWait("LButton", "D T60")
+    Sleep 400
+    GridEditArea(&fx, &fy, &fw, &fh)
+    freeze := A_Temp "\ZoomItGrid-snip-freeze.png"
+    try FileDelete freeze
+    SaveScreenRect(fx, fy, fw, fh, freeze)
+    if !FileExist(freeze)
         ExitApp
+    overlay := ShowSnipFreeze(freeze, fx, fy, fw, fh)
+    if !KeyWait("LButton", "D T60") {
+        CloseSnipFreeze(overlay, freeze)
+        ExitApp
+    }
     MouseGetPos &x1, &y1
-    if !KeyWait("LButton", "T60")
+    if !KeyWait("LButton", "T60") {
+        CloseSnipFreeze(overlay, freeze)
         ExitApp
+    }
     MouseGetPos &x2, &y2
-    Sleep 700
+    CloseSnipFreeze(overlay, freeze)
     x := Min(x1, x2)
     y := Min(y1, y2)
     w := Abs(x2 - x1)
     h := Abs(y2 - y1)
     if (w < 8 || h < 8)
         ExitApp
-    ShowCapture(SaveRect(x, y, w, h, "Snip"))
+    ShowCapture(SaveFrozenSnip(freeze, fx, fy, fw, fh, x, y, w, h))
+}
+
+ShowSnipFreeze(path, x, y, w, h) {
+    overlay := Gui("-Caption +AlwaysOnTop -DPIScale +ToolWindow", "SnipFreeze")
+    overlay.BackColor := "000000"
+    overlay.Add("Picture", "x0 y0 w" w " h" h, path)
+    overlay.Show("x" x " y" y " w" w " h" h " NoActivate")
+    return overlay
+}
+
+CloseSnipFreeze(overlay, freeze) {
+    try overlay.Destroy()
+}
+
+SaveFrozenSnip(freeze, fx, fy, fw, fh, x, y, w, h) {
+    left := Max(x, fx)
+    top := Max(y, fy)
+    right := Min(x + w, fx + fw)
+    bottom := Min(y + h, fy + fh)
+    cropW := right - left
+    cropH := bottom - top
+    if (cropW < 8 || cropH < 8)
+        ExitApp
+    folder := "C:\Users\pyjoh\OneDrive\Pictures\Screenshots"
+    DirCreate folder
+    path := folder "\Snip " FormatTime(, "yyyy-MM-dd HHmmss") ".png"
+    if !CropPng(freeze, path, left - fx, top - fy, cropW, cropH)
+        ExitApp
+    state := A_Temp "\ZoomItGrid-last.txt"
+    try FileDelete state
+    FileAppend left "," top "," cropW "," cropH, state
+    try FileDelete freeze
+    return path
+}
+
+CropPng(src, dst, cx, cy, cw, ch) {
+    token := 0
+    startup := Buffer(A_PtrSize = 8 ? 24 : 16, 0)
+    NumPut("UInt", 1, startup, 0)
+    if DllCall("gdiplus\GdiplusStartup", "Ptr*", &token, "Ptr", startup, "Ptr", 0) != 0
+        return false
+    pBitmap := 0
+    pCrop := 0
+    saved := false
+    if DllCall("gdiplus\GdipCreateBitmapFromFile", "Str", src, "Ptr*", &pBitmap) = 0 {
+        if DllCall("gdiplus\GdipCloneBitmapAreaI", "Int", cx, "Int", cy, "Int", cw, "Int", ch, "Int", 0x26200A, "Ptr", pBitmap, "Ptr*", &pCrop) = 0 {
+            DllCall("gdiplus\GdipSaveImageToFile", "Ptr", pCrop, "Str", dst, "Ptr", PngEncoder(), "Ptr", 0)
+            saved := FileExist(dst)
+        }
+    }
+    try {
+        if pCrop
+            DllCall("gdiplus\GdipDisposeImage", "Ptr", pCrop)
+        if pBitmap
+            DllCall("gdiplus\GdipDisposeImage", "Ptr", pBitmap)
+        DllCall("gdiplus\GdiplusShutdown", "Ptr", token)
+    }
+    return saved
 }
 
 CaptureLast() {
@@ -289,17 +572,16 @@ CaptureLast() {
 }
 
 CaptureWindow() {
-    ; The dwell that started this cell leaves the pointer on Grid. Wait until
-    ; gaze moves onto the window to capture.
-    Sleep 2000
-    MouseGetPos , , &hwnd
+    ; The dwell leaves the pointer on Grid. Grid also owns a full-screen gaze
+    ; window, so the window under the pointer is often Grid itself. Wait until
+    ; gaze moves off the docked bar, then capture the window under that point.
+    KeyWait "LButton"
+    hwnd := WaitForGazeWindow(30000)
     if !hwnd
         return
-    try title := WinGetTitle("ahk_id " hwnd)
-    catch
-        return
-    if InStr(title, "Grid 3")
-        return
+    root := DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr")
+    if root
+        hwnd := root
     try WinGetPos &x, &y, &w, &h, "ahk_id " hwnd
     catch
         return
@@ -308,15 +590,120 @@ CaptureWindow() {
     ShowCapture(SaveRect(x, y, w, h, "Window"))
 }
 
+WaitForGazeWindow(timeoutMs) {
+    GridDockRect(&dockX, &dockY, &dockW, &dockH)
+    deadline := A_TickCount + timeoutMs
+    while A_TickCount < deadline {
+        MouseGetPos &mx, &my
+        if !PointInRect(mx, my, dockX, dockY, dockW, dockH) {
+            hwnd := WindowAtPoint(mx, my)
+            if hwnd
+                return hwnd
+        }
+        Sleep 100
+    }
+    return 0
+}
+
+GridDockRect(&dockX, &dockY, &dockW, &dockH) {
+    dockX := 0
+    dockY := 0
+    dockW := A_ScreenWidth
+    dockH := A_ScreenHeight
+    screenW := A_ScreenWidth
+    screenH := A_ScreenHeight
+    bestArea := 0
+    for hwnd in WinGetList("ahk_exe Grid 3.exe") {
+        try WinGetPos &x, &y, &w, &h, "ahk_id " hwnd
+        catch
+            continue
+        if (w < screenW * 0.5 || h < 40)
+            continue
+        if (w >= screenW - 16 && h >= screenH - 16)
+            continue
+        bottomDocked := (y > 40 && y + h >= screenH - 16)
+        topDocked := (y <= 16 && h < screenH - 40)
+        if !bottomDocked && !topDocked
+            continue
+        area := w * h
+        if (area > bestArea) {
+            bestArea := area
+            dockX := x
+            dockY := y
+            dockW := w
+            dockH := h
+        }
+    }
+    ; If the docked bar was not found, do not treat the whole screen as Grid.
+    if bestArea = 0 {
+        dockW := 0
+        dockH := 0
+    }
+}
+
+PointInRect(px, py, x, y, w, h) {
+    return px >= x && py >= y && px < x + w && py < y + h
+}
+
+WindowAtPoint(mx, my) {
+    for hwnd in WinGetList() {
+        if !DllCall("IsWindowVisible", "Ptr", hwnd)
+            continue
+        if WindowCloaked(hwnd)
+            continue
+        try exe := WinGetProcessName("ahk_id " hwnd)
+        catch
+            continue
+        if exe = "Grid 3.exe" || exe = "AutoHotkey64.exe" || exe = "AutoHotkey.exe"
+            continue
+        try title := WinGetTitle("ahk_id " hwnd)
+        catch
+            title := ""
+        if title = "ZoomItCapture" || title = "ZoomItRecordWatch" || title = "Program Manager"
+            continue
+        try WinGetPos &x, &y, &w, &h, "ahk_id " hwnd
+        catch
+            continue
+        if (w < 80 || h < 80)
+            continue
+        if PointInRect(mx, my, x, y, w, h)
+            return hwnd
+    }
+    return 0
+}
+
+WindowCloaked(hwnd) {
+    cloaked := 0
+    hr := DllCall("dwmapi\DwmGetWindowAttribute", "Ptr", hwnd, "UInt", 14, "UInt*", &cloaked, "UInt", 4)
+    return hr = 0 && cloaked
+}
+
 CaptureScreen() {
     ShowCapture(SaveRect(0, 0, A_ScreenWidth, A_ScreenHeight, "Screen"))
 }
 
 SaveAnnotation() {
     Sleep 300
-    GridEditArea(&x, &y, &w, &h)
+    ; Save the picture that was opened for annotation, including the marks
+    ; ZoomIt drew on it. The edit window frame is not part of that picture.
+    if !AnnotationPictureRect(&x, &y, &w, &h)
+        GridEditArea(&x, &y, &w, &h)
     SaveRect(x, y, w, h, "Annotate")
     CloseCaptureView()
+}
+
+AnnotationPictureRect(&x, &y, &w, &h) {
+    state := A_Temp "\ZoomItGrid-view.txt"
+    if !FileExist(state)
+        return false
+    parts := StrSplit(Trim(FileRead(state)), ",")
+    if parts.Length < 4
+        return false
+    x := Integer(parts[1])
+    y := Integer(parts[2])
+    w := Integer(parts[3])
+    h := Integer(parts[4])
+    return w >= 8 && h >= 8
 }
 
 OpenLastCapture() {
@@ -329,7 +716,13 @@ OpenLastCapture() {
 }
 
 CloseCaptureView() {
-    Send "{Esc}"
+    ; Esc leaves ZoomIt. The black capture window is a separate AHK window and
+    ; stays open unless it is closed here. Also free the pointer if ZoomIt
+    ; clipped it to the zoom box.
+    ReleaseCursorClip()
+    SendEvent "{Esc}"
+    Sleep 150
+    ReleaseCursorClip()
     if WinExist("ZoomItCapture")
         WinClose "ZoomItCapture"
 }
@@ -341,7 +734,9 @@ ShowCapture(path) {
         WinClose "ZoomItCapture"
     ; Pixel coordinates, so a snip is not stretched to the screen and then
     ; captured by ZoomIt as a tight zoom.
-    viewer := Gui("-DPIScale", "ZoomItCapture")
+    ; Borderless, so ZoomIt freezes the original capture rather than a
+    ; window with a title bar.
+    viewer := Gui("-Caption -DPIScale", "ZoomItCapture")
     viewer.BackColor := "000000"
     viewer.OnEvent("Close", (*) => ExitApp())
     GetImageSize(path, &imgW, &imgH)
@@ -359,6 +754,10 @@ ShowCapture(path) {
     drawY := (editH - drawH) // 2
     viewer.Add("Picture", "x" drawX " y" drawY " w" drawW " h" drawH, path)
     viewer.Show("x" editX " y" editY " w" editW " h" editH " NoActivate")
+    WinGetPos &viewX, &viewY, , , "ahk_id " viewer.Hwnd
+    viewState := A_Temp "\ZoomItGrid-view.txt"
+    try FileDelete viewState
+    FileAppend (viewX + drawX) "," (viewY + drawY) "," drawW "," drawH, viewState
     Sleep 400
     StartAnnotate()
     WinWaitClose "ZoomItCapture"
@@ -369,38 +768,42 @@ GridEditArea(&editX, &editY, &editW, &editH) {
     editY := 0
     editW := A_ScreenWidth
     editH := A_ScreenHeight
+    screenW := A_ScreenWidth
+    screenH := A_ScreenHeight
     bestArea := 0
-    gridX := 0
-    gridY := 0
-    gridW := 0
-    gridH := 0
+    dockY := 0
+    dockH := 0
+    dockEdge := ""
     for hwnd in WinGetList("ahk_exe Grid 3.exe") {
         try WinGetPos &x, &y, &w, &h, "ahk_id " hwnd
         catch
             continue
-        if (w < 200 || h < 40)
+        if (w < screenW * 0.5 || h < 40)
+            continue
+        ; Grid also owns a full-screen gaze window. That window is larger than
+        ; the docked bar, and using it leaves the edit window full screen.
+        if (w >= screenW - 16 && h >= screenH - 16)
+            continue
+        bottomDocked := (y > 40 && y + h >= screenH - 16)
+        topDocked := (y <= 16 && h < screenH - 40)
+        if !bottomDocked && !topDocked
             continue
         area := w * h
         if (area > bestArea) {
             bestArea := area
-            gridX := x
-            gridY := y
-            gridW := w
-            gridH := h
+            dockY := y
+            dockH := h
+            dockEdge := bottomDocked ? "bottom" : "top"
         }
     }
     if bestArea = 0
         return
-    ; Bottom-docked Grid: use the screen above it.
-    if (gridY > 40 && gridY + gridH >= A_ScreenHeight - 8) {
-        editH := gridY
+    if dockEdge = "bottom" {
+        editH := Max(1, dockY)
         return
     }
-    ; Top-docked Grid: use the screen below it.
-    if (gridY <= 8 && gridH < A_ScreenHeight - 40) {
-        editY := gridY + gridH
-        editH := A_ScreenHeight - editY
-    }
+    editY := dockY + dockH
+    editH := Max(1, screenH - editY)
 }
 
 GetImageSize(path, &imgW, &imgH) {
@@ -436,7 +839,7 @@ LatestScreenshot() {
 }
 
 SaveRect(x, y, w, h, prefix) {
-    folder := "C:\Users\pyjoh\OneDrive\Pictures\Screenshots\" FormatTime(, "yyyy-MM")
+    folder := "C:\Users\pyjoh\OneDrive\Pictures\Screenshots"
     DirCreate folder
     path := folder "\" prefix " " FormatTime(, "yyyy-MM-dd HHmmss") ".png"
     SaveScreenRect(x, y, w, h, path)
@@ -457,7 +860,7 @@ SaveScreenRect(x, y, w, h, path) {
     mem := DllCall("CreateCompatibleDC", "Ptr", hdc, "Ptr")
     bmp := DllCall("CreateCompatibleBitmap", "Ptr", hdc, "Int", w, "Int", h, "Ptr")
     old := DllCall("SelectObject", "Ptr", mem, "Ptr", bmp, "Ptr")
-    DllCall("BitBlt", "Ptr", mem, "Int", 0, "Int", 0, "Int", w, "Int", h, "Ptr", hdc, "Int", x, "Int", y, "UInt", 0x00CC0020)
+    DllCall("BitBlt", "Ptr", mem, "Int", 0, "Int", 0, "Int", w, "Int", h, "Ptr", hdc, "Int", x, "Int", y, "UInt", 0x40CC0020)
     DllCall("SelectObject", "Ptr", mem, "Ptr", old)
 
     pBitmap := 0
